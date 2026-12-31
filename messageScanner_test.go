@@ -187,10 +187,17 @@ func TestSlowMessageRangeRestartsConcurrently(t *testing.T) {
 	if got := progress.remaining.Load(); got != 10 {
 		t.Errorf("remaining articles after restart = %d, want 10", got)
 	}
-	assertScannerLogs(t, ds.Log, "splitting range 11-20 into 2 parts (1 of 8 maximum connections in use)")
+	if logs := assertScannerLogs(t, ds.Log); strings.Contains(logs, "restarting scan") || strings.Contains(logs, "splitting range") {
+		t.Errorf("unexpected slow restart log: %s", logs)
+	}
 	averageLinesPerSecond, _, runs := scanner.speed.average()
 	if runs != 2 || averageLinesPerSecond >= 1e9 {
 		t.Errorf("speed average = %.0f lines/s across %d runs, want slow run included with 2 runs", averageLinesPerSecond, runs)
+	}
+	_, _, _, slowRestarts, slowAverage, slowMbit := scanner.speed.snapshot()
+	expectedMbit := slowAverage * float64(len("10\tsubject\tposter\tThu, 16 Jan 2025 11:00:00 +0000\t<10>\t\t100\t1\r\n")) * 8 / 1e6
+	if slowRestarts != 1 || slowAverage <= 0 || slowMbit < expectedMbit*0.999 || slowMbit > expectedMbit*1.001 {
+		t.Errorf("slow restarts = %d, speed = %v lines/s, %v Mbit/s; want 1 restart at %v Mbit/s", slowRestarts, slowAverage, slowMbit, expectedMbit)
 	}
 	releaseRequests()
 	select {
@@ -226,6 +233,22 @@ func TestSlowMessageRangeRestartDisabled(t *testing.T) {
 	if logs := assertScannerLogs(t, ds.Log); strings.Contains(logs, "restarting scan") {
 		t.Errorf("unexpected restart log: %s", logs)
 	}
+	if _, _, _, slowRestarts, _, _ := scanner.speed.snapshot(); slowRestarts != 0 {
+		t.Errorf("slow restarts = %d, want 0", slowRestarts)
+	}
+}
+
+func TestLogConnectionAverageSlowRestarts(t *testing.T) {
+	ds := &DirectSearch{Log: make(chan string, 2)}
+	speed := &connectionSpeed{}
+	speed.add(100, 1000000, time.Second, 1)
+	ds.logConnectionAverage(speed)
+	assertScannerLogs(t, ds.Log, "average connection speed 100 lines/s, 8.00 Mbit/s (1 runs); 0 slow scans restarted, average slow speed 0 lines/s, 0.00 Mbit/s")
+
+	speed.addSlowRestart(20, 2)
+	speed.addSlowRestart(40, 4)
+	ds.logConnectionAverage(speed)
+	assertScannerLogs(t, ds.Log, "average connection speed 100 lines/s, 8.00 Mbit/s (1 runs); 2 slow scans restarted, average slow speed 30 lines/s, 3.00 Mbit/s")
 }
 
 func assertScannerLogs(t *testing.T, logs chan string, expected ...string) string {

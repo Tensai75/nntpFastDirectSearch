@@ -54,10 +54,13 @@ const (
 
 // connectionSpeed accumulates the speeds of successful range runs.
 type connectionSpeed struct {
-	mu             sync.Mutex
-	runs           int
-	linesPerSecond float64
-	mbitPerSecond  float64
+	mu                 sync.Mutex
+	runs               int
+	linesPerSecond     float64
+	mbitPerSecond      float64
+	slowRestarts       int
+	slowLinesPerSecond float64
+	slowMbitPerSecond  float64
 }
 
 func (s *connectionSpeed) add(lines, bytes uint64, elapsed time.Duration, minRuns int) bool {
@@ -75,12 +78,29 @@ func (s *connectionSpeed) add(lines, bytes uint64, elapsed time.Duration, minRun
 }
 
 func (s *connectionSpeed) average() (linesPerSecond, mbitPerSecond float64, runs int) {
+	linesPerSecond, mbitPerSecond, runs, _, _, _ = s.snapshot()
+	return
+}
+
+func (s *connectionSpeed) addSlowRestart(linesPerSecond, mbitPerSecond float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.slowRestarts++
+	s.slowLinesPerSecond += linesPerSecond
+	s.slowMbitPerSecond += mbitPerSecond
+}
+
+func (s *connectionSpeed) snapshot() (linesPerSecond, mbitPerSecond float64, runs, slowRestarts int, slowLinesAverage, slowMbitAverage float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runs == 0 {
-		return 0, 0, 0
+		return 0, 0, 0, s.slowRestarts, 0, 0
 	}
-	return s.linesPerSecond / float64(s.runs), s.mbitPerSecond / float64(s.runs), s.runs
+	if s.slowRestarts > 0 {
+		slowLinesAverage = s.slowLinesPerSecond / float64(s.slowRestarts)
+		slowMbitAverage = s.slowMbitPerSecond / float64(s.slowRestarts)
+	}
+	return s.linesPerSecond / float64(s.runs), s.mbitPerSecond / float64(s.runs), s.runs, s.slowRestarts, slowLinesAverage, slowMbitAverage
 }
 
 var (
@@ -208,8 +228,8 @@ func (ds *DirectSearch) MessageScanner(header string, startResult StartMessageSc
 }
 
 func (ds *DirectSearch) logConnectionAverage(speed *connectionSpeed) {
-	if lines, mbit, runs := speed.average(); runs > 0 {
-		ds.log(fmt.Sprintf("message scanner: average connection speed %.0f lines/s, %.2f Mbit/s (%d runs)", lines, mbit, runs))
+	if lines, mbit, runs, slowRestarts, slowLines, slowMbit := speed.snapshot(); runs > 0 {
+		ds.log(fmt.Sprintf("message scanner: average connection speed %.0f lines/s, %.2f Mbit/s (%d runs); %d slow scans restarted, average slow speed %.0f lines/s, %.2f Mbit/s", lines, mbit, runs, slowRestarts, slowLines, slowMbit))
 	}
 }
 
@@ -472,6 +492,7 @@ func (ds *DirectSearch) scanMessageRangeContext(ctx context.Context, scanRange m
 		var runLines, runBytes uint64
 		runStart := time.Now()
 		intervalLines := uint64(0)
+		intervalBytes := uint64(0)
 		intervalStart := runStart
 		var readStart time.Time
 		switch ds.overviewCommand {
@@ -485,6 +506,11 @@ func (ds *DirectSearch) scanMessageRangeContext(ctx context.Context, scanRange m
 		if err == nil {
 			reader = bufio.NewReaderSize(reader, 128*1024)
 			for {
+				select {
+				case <-ctx.Done():
+					return false, ctx.Err()
+				default:
+				}
 				readStart = time.Now()
 				if err = conn.SetReadDeadline(readStart.Add(time.Duration(ds.config.OverviewTimeout) * time.Second)); err != nil {
 					break
@@ -502,6 +528,7 @@ func (ds *DirectSearch) scanMessageRangeContext(ctx context.Context, scanRange m
 				runLines++
 				runBytes += rawLength
 				intervalLines++
+				intervalBytes += rawLength
 				if firstLine == "" {
 					firstLine = line
 				}
@@ -550,10 +577,8 @@ func (ds *DirectSearch) scanMessageRangeContext(ctx context.Context, scanRange m
 							used, _ := ds.pool.Conns()
 							maxConns := ds.pool.MaxConns()
 							ranges := splitSlowMessageRange(remaining, used, maxConns)
-							ds.log(fmt.Sprintf("message scanner: slow connection at %.0f lines/s at message %d, below %.0f%% of average %.0f lines/s; restarting scan with range %d-%d", currentLinesPerSecond, lastMessage, ds.config.SlowConnectionThreshold*100, averageLinesPerSecond, remaining.first, remaining.last))
-							if len(ranges) > 1 {
-								ds.log(fmt.Sprintf("message scanner: splitting range %d-%d into %d parts (%d of %d maximum connections in use)", remaining.first, remaining.last, len(ranges), used, maxConns))
-							}
+							currentMbitPerSecond := float64(intervalBytes) * 8 / 1e6 / intervalElapsed.Seconds()
+							ds.messageScanner.speed.addSlowRestart(currentLinesPerSecond, currentMbitPerSecond)
 							if ds.messageScanner.speed.add(runLines, runBytes, time.Since(runStart), max(1, int(ds.config.Connections))) {
 								ds.logConnectionAverage(&ds.messageScanner.speed)
 							}
@@ -565,6 +590,7 @@ func (ds *DirectSearch) scanMessageRangeContext(ctx context.Context, scanRange m
 						}
 					}
 					intervalLines = 0
+					intervalBytes = 0
 					intervalStart = time.Now()
 				}
 			}

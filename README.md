@@ -17,7 +17,7 @@ A high-performance Go library for efficient NNTP (Network News Transfer Protocol
 - **Context Cancellation**: Cancels start lookups and message scans when the supplied context is cancelled or a complete NZB is found.
 - **Buffered Debug Logs**: Reports retry attempts, deadlines, range boundaries, slow connections, and scanner outcomes through a non-blocking `Log` channel.
 
-Scanner debug logs include retry attempts, timeouts, scan boundaries, and outcomes. Read the `Log` channel while scanning; messages are dropped if its buffer is full.
+Scanner debug logs include retry attempts, timeouts, scan boundaries, and outcomes. Average-speed logs also report the number of slow scans restarted and their average measured interval speeds in lines/s and Mbit/s. Read the `Log` channel while scanning; messages are dropped if its buffer is full.
 
 ## Installation
 
