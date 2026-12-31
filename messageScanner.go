@@ -539,7 +539,7 @@ func (ds *DirectSearch) scanMessageRangeContext(ctx context.Context, scanRange m
 						}
 					}
 				}
-				if ds.config.SpeedMeasurementLines > 0 && intervalLines >= uint64(ds.config.SpeedMeasurementLines) {
+				if !ds.config.DisableSlowScanRestart && ds.config.SpeedMeasurementLines > 0 && intervalLines >= uint64(ds.config.SpeedMeasurementLines) {
 					intervalElapsed := time.Since(intervalStart)
 					averageLinesPerSecond, _, averageRuns := ds.messageScanner.speed.average()
 					if intervalElapsed > 0 && averageRuns >= int(ds.config.Connections) && haveLastMessage && lastMessage < scanRange.last {

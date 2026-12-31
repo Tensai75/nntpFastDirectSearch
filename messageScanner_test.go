@@ -207,6 +207,27 @@ func TestSlowMessageRangeRestartsConcurrently(t *testing.T) {
 	}
 }
 
+func TestSlowMessageRangeRestartDisabled(t *testing.T) {
+	response := "224 overview follows\r\n10\tsubject\tposter\tThu, 16 Jan 2025 11:00:00 +0000\t<10>\t\t100\t1\r\n20\tsubject\tposter\tThu, 16 Jan 2025 11:00:00 +0000\t<20>\t\t100\t1\r\n.\r\n"
+	pool, _ := newDeadlineTestPool(t, response)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	notifier := newCallbackNotifier(ctx, func() {})
+	defer notifier.Stop()
+	scanner := &messageScanner{ctx: ctx, startDate: time.Date(2025, time.January, 16, 11, 0, 0, 0, time.UTC), headerLower: "no match", iterationNotifier: notifier}
+	scanner.speed.add(1000000000, 0, time.Nanosecond, 1)
+	ds := &DirectSearch{Log: make(chan string, 10), pool: pool, group: "test", overviewCommand: "OVER", config: DirectSearchConfig{Connections: 1, OverviewTimeout: 1, OverviewRetries: 1, DisableSlowScanRestart: true, SpeedMeasurementLines: 1, SlowConnectionThreshold: 0.75}, messageScanner: scanner, maxForwardScanTime: time.Hour}
+	if _, err := ds.scanMessageRangeContext(ctx, messageScanRange{first: 10, last: 20, direction: scanForward}); err != nil {
+		t.Fatal(err)
+	}
+	if got := scanner.messagesRead.Load(); got != 2 {
+		t.Errorf("messages read = %d, want 2", got)
+	}
+	if logs := assertScannerLogs(t, ds.Log); strings.Contains(logs, "restarting scan") {
+		t.Errorf("unexpected restart log: %s", logs)
+	}
+}
+
 func assertScannerLogs(t *testing.T, logs chan string, expected ...string) string {
 	t.Helper()
 	var messages []string
@@ -538,7 +559,7 @@ func TestMessageRangeResumesAfterTimeout(t *testing.T) {
 			notifier := newCallbackNotifier(ctx, func() {})
 			defer notifier.Stop()
 			scanner := &messageScanner{ctx: ctx, startDate: time.Date(2025, time.January, 16, 11, 0, 0, 0, time.UTC), headerLower: "match", lines: make(chan string, 3), iterationNotifier: notifier}
-			ds := &DirectSearch{Log: make(chan string, 10), pool: pool, group: "test", overviewCommand: "OVER", config: DirectSearchConfig{OverviewTimeout: 1, OverviewRetries: 2}, messageScanner: scanner, maxBackwardScanTime: time.Hour}
+			ds := &DirectSearch{Log: make(chan string, 10), pool: pool, group: "test", overviewCommand: "OVER", config: DirectSearchConfig{OverviewTimeout: 1, OverviewRetries: 2, DisableSlowScanRestart: true}, messageScanner: scanner, maxBackwardScanTime: time.Hour}
 			dateLimit, err := ds.scanMessageRange(messageScanRange{first: 10, last: 20, direction: direction})
 			if err != nil {
 				t.Fatal(err)
@@ -1262,6 +1283,7 @@ func TestSetConfigSpeedSettings(t *testing.T) {
 
 	config.SpeedMeasurementLines = 500
 	config.SlowConnectionThreshold = 0.5
+	config.DisableSlowScanRestart = true
 	config.NzbCompletionCheckInterval = 100 * time.Millisecond
 	config.LinesChannelSize = 500
 	if err := ds.SetConfig(config); err != nil {
@@ -1269,6 +1291,9 @@ func TestSetConfigSpeedSettings(t *testing.T) {
 	}
 	if ds.config.SpeedMeasurementLines != 500 || ds.config.SlowConnectionThreshold != 0.5 {
 		t.Fatalf("custom speed settings = %d, %v", ds.config.SpeedMeasurementLines, ds.config.SlowConnectionThreshold)
+	}
+	if !ds.GetConfig().DisableSlowScanRestart {
+		t.Fatal("DisableSlowScanRestart was not retained")
 	}
 	if ds.config.NzbCompletionCheckInterval != 100*time.Millisecond {
 		t.Fatalf("NzbCompletionCheckInterval = %v, want 100ms", ds.config.NzbCompletionCheckInterval)

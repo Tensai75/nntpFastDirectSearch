@@ -50,6 +50,7 @@ type DirectSearchConfig struct {
 	MessageScannerStep         uint          // Article window size used while scanning for messages.
 	MaxForwardScanTime         time.Duration // Maximum duration to scan forward for messages.
 	MaxBackwardScanTime        time.Duration // Maximum duration to scan backward for messages.
+	DisableSlowScanRestart     bool          // Disable restarts of scans on slow connections.
 	SpeedMeasurementLines      uint          // Lines per in-run connection speed measurement.
 	SlowConnectionThreshold    float64       // Fraction of average speed below which a run restarts.
 	NzbCompletionCheckInterval time.Duration // Interval for checking whether a complete NZB was found.
