@@ -686,6 +686,13 @@ func TestMessageScannerDateBoundaryCancelsOnlyRangesBeyondBoundary(t *testing.T)
 			t.Fatalf("messages read before boundary = %d, want four", scanner.messagesRead.Load())
 		}
 	}
+	for ds.EstimatedMaxMessagesToScan.Load() < 5 {
+		select {
+		case <-ticker.C:
+		case <-deadline:
+			t.Fatalf("estimate before boundary = %d, want at least 5", ds.EstimatedMaxMessagesToScan.Load())
+		}
+	}
 	close(allowBoundary)
 
 	select {
@@ -1161,6 +1168,42 @@ func TestMessageScanUpdatesEstimatedMaxMessages(t *testing.T) {
 	ds.updateEstimatedMaxMessagesToScan(makeLine(3000, baseDate), makeLine(3001, baseDate))
 	if got, want := ds.EstimatedMaxMessagesToScan.Load(), uint64(1600); got != want {
 		t.Fatalf("estimate after invalid sample = %d, want unchanged %d", got, want)
+	}
+
+	ds.messageScanner.messagesRead.Store(2000)
+	ds.updateEstimatedMaxMessagesToScan(makeLine(1000, baseDate), makeLine(1100, baseDate.Add(10*time.Second)))
+	if got := ds.EstimatedMaxMessagesToScan.Load(); got-got/10 <= 2000 {
+		t.Fatalf("estimate after progress exceeds revised estimate = %d, want progress below 90%%", got)
+	}
+	ds.messageScanner.boundariesReached = true
+	ds.EstimatedMaxMessagesToScan.Store(2000)
+	ds.growEstimatedMaxMessagesToScan()
+	ds.updateEstimatedMaxMessagesToScan(makeLine(1000, baseDate), makeLine(1100, baseDate.Add(10*time.Second)))
+	if got := ds.EstimatedMaxMessagesToScan.Load(); got != 2000 {
+		t.Fatalf("estimate after boundaries reached = %d, want 2000", got)
+	}
+}
+
+func TestGrowMessageEstimate(t *testing.T) {
+	tests := []struct {
+		name         string
+		estimate     uint64
+		messagesRead uint64
+		want         uint64
+	}{
+		{name: "below threshold", estimate: 100, messagesRead: 89, want: 100},
+		{name: "at threshold", estimate: 100, messagesRead: 90, want: 110},
+		{name: "repeated growth", estimate: 100, messagesRead: 100, want: 121},
+		{name: "round up", estimate: 11, messagesRead: 10, want: 13},
+		{name: "zero estimate", estimate: 0, messagesRead: 0, want: 1},
+		{name: "saturate", estimate: ^uint64(0) - 1, messagesRead: ^uint64(0), want: ^uint64(0)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := growMessageEstimate(test.estimate, test.messagesRead); got != test.want {
+				t.Fatalf("growMessageEstimate(%d, %d) = %d, want %d", test.estimate, test.messagesRead, got, test.want)
+			}
+		})
 	}
 }
 

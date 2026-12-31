@@ -506,7 +506,11 @@ func (ds *DirectSearch) scanMessageRangeContext(ctx context.Context, scanRange m
 					firstLine = line
 				}
 				lastLine = line
-				ds.messageScanner.messagesRead.Add(1)
+				messagesRead := ds.messageScanner.messagesRead.Add(1)
+				estimate := ds.EstimatedMaxMessagesToScan.Load()
+				if messagesRead >= estimate-estimate/10 {
+					ds.growEstimatedMaxMessagesToScan()
+				}
 				ds.messageScanner.bytesRead.Add(uint64(len(line)))
 				ds.messageScanner.iterationNotifier.Enqueue()
 				if strings.Contains(strings.ToLower(line), ds.messageScanner.headerLower) {
@@ -836,8 +840,32 @@ func (ds *DirectSearch) updateEstimatedMaxMessagesToScan(firstLine, lastLine str
 	ds.messageScanner.messageRates = append(ds.messageScanner.messageRates, rate)
 	medianRate := medianFloat64(ds.messageScanner.messageRates)
 	estimate := ds.estimateMaxMessagesToScan(ds.messageScanner.startMessageID, medianRate)
-	ds.EstimatedMaxMessagesToScan.Store(uint64(estimate))
+	ds.EstimatedMaxMessagesToScan.Store(growMessageEstimate(uint64(estimate), ds.messageScanner.messagesRead.Load()))
 	ds.messageScanner.resultsMutex.Unlock()
+}
+
+func (ds *DirectSearch) growEstimatedMaxMessagesToScan() {
+	ds.messageScanner.resultsMutex.Lock()
+	defer ds.messageScanner.resultsMutex.Unlock()
+	if !ds.messageScanner.boundariesReached {
+		estimate := ds.EstimatedMaxMessagesToScan.Load()
+		ds.EstimatedMaxMessagesToScan.Store(growMessageEstimate(estimate, ds.messageScanner.messagesRead.Load()))
+	}
+}
+
+func growMessageEstimate(estimate, messagesRead uint64) uint64 {
+	for messagesRead >= estimate-estimate/10 {
+		increase := estimate / 10
+		if estimate%10 != 0 {
+			increase++
+		}
+		increase = max(uint64(1), increase)
+		if estimate > ^uint64(0)-increase {
+			return ^uint64(0)
+		}
+		estimate += increase
+	}
+	return estimate
 }
 
 func (ds *DirectSearch) estimateMaxMessagesToScan(startMessageID uint, rate float64) uint {
